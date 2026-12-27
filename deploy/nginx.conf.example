@@ -1,0 +1,24 @@
+# در /etc/nginx/sites-available/bot-d بگذارید و files.example.com را با ساب‌دامین خودتان عوض کنید.
+# بخش HTTPS را certbot خودش اضافه می‌کند:  sudo certbot --nginx -d files.example.com
+server {
+    listen 80;
+    listen [::]:80;
+    server_name files.example.com;
+
+    location / {
+        proxy_pass http://127.0.0.1:3090;
+        proxy_http_version 1.1;
+        proxy_set_header Connection "";
+        proxy_set_header Host $host;
+        # ربات با این هدر دانلودهای هر نفر را از هم جدا می‌کند
+        proxy_set_header X-Real-IP $remote_addr;
+
+        # فایل مستقیم رد شود و نسخهٔ موقت روی دیسک ساخته نشود
+        proxy_buffering off;
+        proxy_max_temp_file_size 0;
+
+        # کاربری که سرعتش کم است یا مکث می‌کند قطع نشود
+        proxy_read_timeout 1h;
+        send_timeout 10m;
+    }
+}
