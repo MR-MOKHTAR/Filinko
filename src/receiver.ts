@@ -1,6 +1,6 @@
 import { unlink } from "node:fs/promises";
 import { isAbsolute } from "node:path";
-import { now, type FileRow, type Store } from "./db.ts";
+import { type FileRow, type Store } from "./db.ts";
 import { MissingFileError, NoAccessError, type Storage } from "./storage.ts";
 import type { Config } from "./config.ts";
 import { log } from "./log.ts";
@@ -12,7 +12,8 @@ export interface ReceiverEvents {
   onAdminProblem: (text: string) => Promise<void>;
 }
 
-export type NoRoom = { reason: "quota" | "disk"; missingBytes: number };
+/** "api-disk": the disk where the Bot API server downloads, before the file is moved to storage. */
+export type NoRoom = { reason: "quota" | "disk" | "api-disk"; missingBytes: number };
 
 class ApiError extends Error {
   constructor(
@@ -49,9 +50,25 @@ export class Receiver {
     return this.config.adminIds.includes(userId) ? 0 : this.config.defaultQuotaBytes;
   }
 
+  /** The longest this person may keep a file; null = no limit. */
+  maxExpiryOf(userId: number): number | null {
+    return this.config.adminIds.includes(userId) ? null : this.config.maxExpirySecs || null;
+  }
+
+  /** Brings a wished time (null = forever) down to what this person may have. */
+  limitExpiry(userId: number, secs: number | null): number | null {
+    const max = this.maxExpiryOf(userId);
+    return max === null ? secs : Math.min(secs ?? max, max);
+  }
+
+  /** How long this person's new files are kept; null = no limit. */
+  expiryOf(userId: number): number | null {
+    return this.limitExpiry(userId, (this.store.user(userId)?.def_expiry_secs ?? this.config.defaultExpirySecs) || null);
+  }
+
   /** Marks the file as queued and reserves its size, or says why there is no room. Call kick() after. */
   async reserve(id: number): Promise<NoRoom | null> {
-    const free = await this.storage.freeBytes();
+    const [free, apiFree] = await Promise.all([this.storage.freeBytes(), this.apiDiskFree()]);
     // No awaits below: checking and reserving must not interleave with another file.
     const file = this.store.file(id);
     if (!file || file.status !== "waiting") return null;
@@ -64,9 +81,30 @@ export class Receiver {
     if (!this.store.readyTwin(file.unique_id)) {
       const missing = file.size + this.store.queuedBytes() + this.config.minFreeDiskBytes - free;
       if (missing > 0) return { reason: "disk", missingBytes: missing };
+      if (apiFree !== null) {
+        const apiMissing = this.peakDownloadBytes(file.size) + this.config.minFreeApiDiskBytes - apiFree;
+        if (apiMissing > 0) return { reason: "api-disk", missingBytes: apiMissing };
+      }
     }
     this.store.updateFile(id, { status: "queued" });
     return null;
+  }
+
+  /** Null when there is nothing to check: the same disk as the storage, or a folder we don't know. */
+  private async apiDiskFree(): Promise<number | null> {
+    if (!this.config.apiDirOnHost) return null;
+    return this.storage.otherDiskFreeBytes(this.config.apiDirOnHost).catch((error) => {
+      log.error("can't read the free space of the Bot API disk:", error);
+      return null;
+    });
+  }
+
+  /** Files leave that disk one by one, so only as many as are fetched at once ever share it. */
+  private peakDownloadBytes(newSize: number): number {
+    return [newSize, ...this.store.queued().map((file) => file.size)]
+      .sort((a, b) => b - a)
+      .slice(0, this.config.maxParallelDownloads)
+      .reduce((sum, size) => sum + size, 0);
   }
 
   /** Starts as many queued files as allowed. Also picks up what a restart interrupted. */
@@ -101,12 +139,8 @@ export class Receiver {
         await this.storage.remove(file); // cancelled meanwhile
         return;
       }
-      const expiry = this.store.user(file.owner_id)?.def_expiry_secs ?? null;
-      this.store.updateFile(file.id, {
-        status: "ready",
-        size,
-        expires_at: expiry === null ? null : now() + expiry,
-      });
+      this.store.setExpiry(file.id, this.expiryOf(file.owner_id));
+      this.store.updateFile(file.id, { status: "ready", size });
       log.info(`file ${file.id} ready, ${size} bytes`);
       await this.events.onReady(this.store.file(file.id)!).catch((error) => log.error("onReady:", error));
     } catch (error) {

@@ -1,7 +1,7 @@
 import { Database } from "bun:sqlite";
 import { mkdirSync } from "node:fs";
 import { dirname } from "node:path";
-import { randomBytes } from "node:crypto";
+import { randomBytes, randomInt } from "node:crypto";
 
 export type UserStatus = "pending" | "allowed" | "blocked";
 
@@ -12,10 +12,12 @@ export interface User {
   status: UserStatus;
   /** null = default from .env, 0 = unlimited */
   quota_bytes: number | null;
-  /** Defaults for this user's new files. null = no limit. */
+  /** Defaults for this user's new files. For the expiry, null = default from .env, 0 = no limit. */
   def_expiry_secs: number | null;
   def_after_dl_secs: number | null;
   def_notify: 0 | 1;
+  /** When this person was last asked to free some room. */
+  space_asked_at: number;
 }
 
 /**
@@ -24,6 +26,10 @@ export interface User {
  * ready:   on disk, link works
  */
 export type FileStatus = "waiting" | "queued" | "ready";
+
+/** Owners hear a day ahead that a file will go, unless they gave it less than two days themselves. */
+const WARN_AHEAD_SECS = 86400;
+const WARN_FROM_SECS = 2 * 86400;
 
 export interface FileRow {
   id: number;
@@ -43,14 +49,27 @@ export interface FileRow {
   after_dl_secs: number | null;
   notify: 0 | 1;
   downloads: number;
+  /** Warning before deletion. 0: none needed, 1: still to be sent, 2: sent */
+  warn: 0 | 1 | 2;
+  /** Digits asked for before a download; null = open to whoever has the link. */
+  password: string | null;
+  /** Goes into the address once the password was right, so download managers can use it. */
+  pass_key: string | null;
+  /** Whole downloads still allowed; null = no limit, 0 = the link is closed. */
+  downloads_left: number | null;
+  /** Telegram's id for files sent together. They get one message between them. */
+  album: string | null;
+  album_told: 0 | 1;
 }
 
 export type NewFile = Pick<
   FileRow,
-  "owner_id" | "chat_id" | "message_id" | "file_id" | "unique_id" | "name" | "mime" | "size"
+  "owner_id" | "chat_id" | "message_id" | "file_id" | "unique_id" | "name" | "mime" | "size" | "album"
 >;
 
 export const now = (): number => Math.floor(Date.now() / 1000);
+
+const secret = (): string => randomBytes(18).toString("base64url");
 
 export class Store {
   readonly db: Database;
@@ -94,6 +113,25 @@ export class Store {
       CREATE INDEX IF NOT EXISTS files_owner ON files (owner_id, status);
       CREATE INDEX IF NOT EXISTS files_expiry ON files (expires_at) WHERE expires_at IS NOT NULL;
     `);
+    this.addColumn("users", "space_asked_at", "INTEGER NOT NULL DEFAULT 0");
+    this.addColumn("files", "warn", "INTEGER NOT NULL DEFAULT 0");
+    this.addColumn("files", "password", "TEXT");
+    this.addColumn("files", "pass_key", "TEXT");
+    this.addColumn("files", "downloads_left", "INTEGER");
+    this.addColumn("files", "album", "TEXT");
+    this.addColumn("files", "album_told", "INTEGER NOT NULL DEFAULT 0");
+    this.db.exec("CREATE INDEX IF NOT EXISTS files_album ON files (chat_id, album) WHERE album IS NOT NULL");
+  }
+
+  /** For databases made by an older version. */
+  private addColumn(table: string, name: string, definition: string): void {
+    const columns = this.db.query<{ name: string }, []>(`PRAGMA table_info(${table})`).all();
+    if (!columns.some((column) => column.name === name)) this.db.exec(`ALTER TABLE ${table} ADD COLUMN ${name} ${definition}`);
+  }
+
+  /** A complete, consistent copy, made while the bot keeps running. The path must not exist yet. */
+  copyTo(path: string): void {
+    this.db.query("VACUUM INTO ?").run(path);
   }
 
   // ───── users ─────
@@ -133,6 +171,21 @@ export class Store {
       .run(user.def_expiry_secs, user.def_after_dl_secs, user.def_notify, id);
   }
 
+  /** Allowed people holding at least `minBytes` who were not asked since `askedBefore`, biggest first. */
+  spaceHolders(minBytes: number, askedBefore: number): User[] {
+    return this.db
+      .query<User, [number, number]>(
+        `SELECT u.* FROM users u JOIN files f ON f.owner_id = u.id AND f.status = 'ready'
+         WHERE u.status = 'allowed' AND u.space_asked_at <= ?
+         GROUP BY u.id HAVING SUM(f.size) >= ? ORDER BY SUM(f.size) DESC`,
+      )
+      .all(askedBefore, minBytes);
+  }
+
+  markSpaceAsked(id: number): void {
+    this.db.query("UPDATE users SET space_asked_at = ? WHERE id = ?").run(now(), id);
+  }
+
   users(limit: number, offset: number): User[] {
     return this.db
       .query<User, [number, number]>(
@@ -152,13 +205,13 @@ export class Store {
   /** Returns null when this message was already recorded (Telegram can deliver an update twice). */
   addFile(file: NewFile): FileRow | null {
     return this.db
-      .query<FileRow, (string | number)[]>(
-        `INSERT INTO files (token, owner_id, chat_id, message_id, file_id, unique_id, name, mime, size, status, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?)
+      .query<FileRow, (string | number | null)[]>(
+        `INSERT INTO files (token, owner_id, chat_id, message_id, file_id, unique_id, name, mime, size, album, status, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'waiting', ?)
          ON CONFLICT (chat_id, message_id) DO NOTHING RETURNING *`,
       )
       .get(
-        randomBytes(18).toString("base64url"),
+        secret(),
         file.owner_id,
         file.chat_id,
         file.message_id,
@@ -167,6 +220,7 @@ export class Store {
         file.name,
         file.mime,
         file.size,
+        file.album,
         now(),
       );
   }
@@ -188,7 +242,7 @@ export class Store {
   updateFile(
     id: number,
     patch: Partial<
-      Pick<FileRow, "status" | "status_message_id" | "size" | "expires_at" | "after_dl_secs" | "notify">
+      Pick<FileRow, "status" | "status_message_id" | "size" | "expires_at" | "after_dl_secs" | "notify" | "downloads_left" | "album">
     >,
   ): void {
     const keys = Object.keys(patch) as (keyof typeof patch)[];
@@ -198,11 +252,78 @@ export class Store {
       .run(...keys.map((key) => patch[key] ?? null), id);
   }
 
+  /** The old address stops working; everything else stays as it was. */
+  renewLink(id: number): void {
+    this.db.query("UPDATE files SET token = ? WHERE id = ?").run(secret(), id);
+  }
+
+  /** Turning it on always makes new digits, and with them old unlocked addresses stop working. */
+  setPassword(id: number, on: boolean): void {
+    const digits = on ? String(randomInt(1e8)).padStart(8, "0") : null;
+    this.db.query("UPDATE files SET password = ?, pass_key = ? WHERE id = ?").run(digits, on ? secret() : null, id);
+  }
+
+  albumFiles(chatId: number, album: string): FileRow[] {
+    return this.db
+      .query<FileRow, [number, string]>("SELECT * FROM files WHERE chat_id = ? AND album = ? ORDER BY message_id")
+      .all(chatId, album);
+  }
+
+  /** The files of an album that are ready and not yet announced; marks them as announced. */
+  takeAlbum(chatId: number, album: string): FileRow[] {
+    return this.db
+      .query<FileRow, [number, string]>(
+        "UPDATE files SET album_told = 1 WHERE chat_id = ? AND album = ? AND status = 'ready' AND album_told = 0 RETURNING *",
+      )
+      .all(chatId, album)
+      .sort((a, b) => a.message_id - b.message_id);
+  }
+
+  /** Files that at least one person has completely downloaded. */
+  downloadedFiles(ownerId: number): FileRow[] {
+    return this.db
+      .query<FileRow, [number]>(
+        "SELECT * FROM files WHERE owner_id = ? AND status = 'ready' AND downloads > 0 ORDER BY size DESC, id DESC",
+      )
+      .all(ownerId);
+  }
+
+  /** Deletion this many seconds from now; null = never. */
+  setExpiry(id: number, secs: number | null): void {
+    this.db
+      .query("UPDATE files SET expires_at = ?, warn = ? WHERE id = ?")
+      .run(secs === null ? null : now() + secs, secs !== null && secs >= WARN_FROM_SECS ? 1 : 0, id);
+  }
+
+  /** Marks the warnings that are due as sent, and returns whom to tell. */
+  takeWarnings(): number[] {
+    const rows = this.db
+      .query<{ owner_id: number }, [number]>(
+        "UPDATE files SET warn = 2 WHERE status = 'ready' AND warn = 1 AND expires_at <= ? RETURNING owner_id",
+      )
+      .all(now() + WARN_AHEAD_SECS);
+    return [...new Set(rows.map((row) => row.owner_id))];
+  }
+
+  /** Files whose owner was warned and has not decided yet. */
+  warnedFiles(ownerId: number): FileRow[] {
+    return this.db
+      .query<FileRow, [number]>("SELECT * FROM files WHERE owner_id = ? AND status = 'ready' AND warn = 2 ORDER BY expires_at, id")
+      .all(ownerId);
+  }
+
+  /** The highest id ever given out, also when that file is long gone. */
+  lastFileId(): number {
+    return this.db.query<{ seq: number }, []>("SELECT seq FROM sqlite_sequence WHERE name = 'files'").get()?.seq ?? 0;
+  }
+
   /** Counts a finished download and, if asked for, brings the deletion time forward. */
   recordDownload(id: number, graceSecs: number): FileRow | null {
     return this.db
       .query<FileRow, [number, number, number]>(
         `UPDATE files SET downloads = downloads + 1,
+           downloads_left = MAX(downloads_left - 1, 0),
+           warn = CASE WHEN after_dl_secs IS NULL THEN warn ELSE 0 END,
            expires_at = CASE WHEN after_dl_secs IS NULL THEN expires_at
              ELSE MIN(COALESCE(expires_at, 9e15), ? + MAX(after_dl_secs, ?)) END
          WHERE id = ? RETURNING *`,

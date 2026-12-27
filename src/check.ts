@@ -1,10 +1,8 @@
 // bun run check: tells the admin what is wrong with the setup before the bot is started.
-import { stat, access } from "node:fs/promises";
-import { constants } from "node:fs";
 import { loadConfig } from "./config.ts";
 import { hideInLogs, log } from "./log.ts";
-import { Storage } from "./storage.ts";
-import { formatSize } from "./text.ts";
+import { checkApiDirs, Storage } from "./storage.ts";
+import { formatDuration, formatSize } from "./text.ts";
 
 // os.userInfo() only reads $USER under Bun, which sudo and pm2 may leave empty or wrong.
 const username = Bun.spawnSync(["id", "-un"]).stdout.toString().trim();
@@ -49,16 +47,31 @@ try {
 
   if (config.apiDirOnHost) {
     try {
-      await access(config.apiDirOnHost, constants.R_OK | constants.W_OK | constants.X_OK);
-      good(`پوشهٔ Bot API در دسترس است: ${config.apiDirOnHost}`);
-      const [api, own] = await Promise.all([stat(config.apiDirOnHost), stat(config.storageDir)]);
-      if (api.dev !== own.dev) warn("پوشهٔ Bot API و STORAGE_DIR روی یک دیسک نیستند؛ هر فایل یک بار کپی می‌شود");
-    } catch {
-      bad(`کاربر ${username} به پوشهٔ ${config.apiDirOnHost} دسترسی ندارد`);
+      const { closed, missing } = await checkApiDirs(config.apiDirOnHost, config.botToken);
+      if (closed.length) bad(`کاربر ${username} اجازهٔ برداشتن فایل از این پوشه‌های Bot API را ندارد: ${closed.join("، ")}`);
+      if (missing.length) {
+        warn(`این پوشه‌های Bot API هنوز ساخته نشده‌اند و اگر سرور خودش بسازد، کاربر ${username} به آن‌ها دسترسی ندارد: ${missing.join("، ")}`);
+      }
+      if (closed.length || missing.length) console.log("   راه حل: بخش «دسترسی فایل‌ها» در README");
+      else good(`پوشه‌های Bot API برای این ربات در دسترس‌اند: ${config.apiDirOnHost}`);
+    } catch (error) {
+      bad(`کاربر ${username} به پوشهٔ این ربات در ${config.apiDirOnHost} نمی‌رسد`);
+      log.error(error);
+    }
+
+    const apiFree = await storage.otherDiskFreeBytes(config.apiDirOnHost).catch(() => null);
+    if (apiFree !== null) {
+      warn("پوشهٔ Bot API و STORAGE_DIR روی یک دیسک نیستند؛ هر فایل یک بار کپی می‌شود");
+      const usable = apiFree - config.minFreeApiDiskBytes;
+      if (usable > 0) good(`دیسک Bot API ${formatSize(apiFree)} خالی دارد و ${formatSize(usable)} از آن برای دریافت موقت است`);
+      else bad(`فضای خالی دیسک Bot API (${formatSize(apiFree)}) از MIN_FREE_API_DISK_GB کمتر است؛ هیچ فایلی قبول نمی‌شود`);
     }
   } else {
     warn(`این برنامه با کاربر «${username}» اجرا شد؛ سرور Bot API هم باید با همین کاربر اجرا شود (یا ربات با root)`);
   }
+
+  if (config.defaultExpirySecs) good(`فایل‌های جدید بعد از ${formatDuration(config.defaultExpirySecs)} خودکار حذف می‌شوند`);
+  else warn("DEFAULT_EXPIRY_DAYS صفر است؛ فایل‌ها تا وقتی کسی حذفشان نکند روی دیسک می‌مانند");
 
   if (!config.publicBaseUrl.startsWith("https://")) warn("PUBLIC_BASE_URL با https شروع نمی‌شود");
   if (config.publicBaseUrl.includes("example.com")) bad("PUBLIC_BASE_URL هنوز مقدار نمونه است");

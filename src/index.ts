@@ -18,6 +18,8 @@ async function main(): Promise<void> {
     host: config.listenHost,
     port: config.port,
     trustProxy: config.trustProxy,
+    maxSpeedBytes: config.maxSpeedBytes,
+    maxConnections: config.maxConnections,
     onDownloaded: (file) => bot.downloaded(file),
   });
   log.info(`links served on http://${config.listenHost}:${server.port} as ${config.publicBaseUrl}/d/…`);

@@ -30,8 +30,10 @@ export class MockBotApi {
       fetch: async (request) => {
         const [, bot, method = ""] = new URL(request.url).pathname.split("/");
         if (bot !== `bot${token}`) return Response.json({ ok: false, error_code: 401, description: "Unauthorized" });
-        const text = await request.text();
-        const call: Call = { method, body: text ? JSON.parse(text) : {} };
+        const upload = request.headers.get("content-type")?.startsWith("multipart/");
+        const text = upload ? "" : await request.text();
+        const body = upload ? Object.fromEntries(await request.formData()) : text ? JSON.parse(text) : {};
+        const call: Call = { method, body };
         if (method !== "getUpdates") this.calls.push(call);
         const answer = (await this.override?.(call)) ?? (await this.answer(call));
         return Response.json(answer);

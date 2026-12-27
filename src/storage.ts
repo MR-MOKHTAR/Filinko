@@ -1,9 +1,35 @@
 import { constants } from "node:fs";
-import { access, chmod, copyFile, link, mkdir, rename, stat, statfs, unlink } from "node:fs/promises";
+import { access, chmod, copyFile, link, mkdir, readdir, rename, stat, statfs, unlink } from "node:fs/promises";
 import { join } from "node:path";
 import type { FileRow } from "./db.ts";
 
 const code = (error: unknown): string | undefined => (error as NodeJS.ErrnoException)?.code;
+
+/** Where the Bot API server puts what users send, inside its folder for this bot. */
+const INCOMING_DIRS = ["documents", "videos", "music", "voice", "video_notes", "animations", "photos"];
+
+const can = (path: string, mode: number) => access(path, mode).then(() => true, () => false);
+
+/**
+ * Moving a file out needs write access to the folder that holds it, and to nothing above: the bot's
+ * own folder and the data folder hold the server's state, so lacking write access there is right.
+ * `missing` folders matter only then: the server will create them without access for this user.
+ * Throws when the bot's folder can't be reached at all.
+ */
+export async function checkApiDirs(apiDir: string, token: string): Promise<{ closed: string[]; missing: string[] }> {
+  const own = join(apiDir, token);
+  await access(own, constants.X_OK);
+  const ownsFolder = await can(own, constants.W_OK);
+  const closed: string[] = [];
+  const missing: string[] = [];
+  for (const name of INCOMING_DIRS) {
+    const dir = join(own, name);
+    if (!(await can(dir, constants.F_OK))) {
+      if (!ownsFolder) missing.push(name);
+    } else if (!(await can(dir, constants.W_OK | constants.X_OK))) closed.push(name);
+  }
+  return { closed, missing };
+}
 
 /** The bot may see the file but not read or move it: the two services run as different users. */
 export class NoAccessError extends Error {}
@@ -26,6 +52,12 @@ export class Storage {
   async freeBytes(): Promise<number> {
     const fs = await statfs(this.dir);
     return fs.bavail * fs.bsize;
+  }
+
+  /** Free room on the disk of `dir`, or null when that is the same disk as this storage. */
+  async otherDiskFreeBytes(dir: string): Promise<number | null> {
+    const [other, own, fs] = await Promise.all([stat(dir), stat(this.dir), statfs(dir)]);
+    return other.dev === own.dev ? null : fs.bavail * fs.bsize;
   }
 
   /** Takes over a file from the Bot API server. On the same disk this is a rename, with no second copy. */
@@ -63,6 +95,22 @@ export class Storage {
     } catch {
       return false;
     }
+  }
+
+  /**
+   * Removes what a crash left behind: files whose row is gone, and half-made copies. Ids above
+   * `lastId` were never given out by this database, so with a new or restored one nothing is touched.
+   * Run it only while nothing is being received.
+   */
+  async removeOrphans(lastId: number, exists: (id: number) => boolean): Promise<number> {
+    let removed = 0;
+    for (const name of await readdir(this.dir)) {
+      const match = /^(\d+)\.bin(\.part)?$/.exec(name);
+      if (!match || Number(match[1]) > lastId || (!match[2] && exists(Number(match[1])))) continue;
+      await unlink(join(this.dir, name));
+      removed++;
+    }
+    return removed;
   }
 
   /** Downloads already running keep their open file and finish normally. */

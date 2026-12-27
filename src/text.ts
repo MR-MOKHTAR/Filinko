@@ -40,6 +40,39 @@ export function toLatinDigits(text: string): string {
     .replace(/[٠-٩]/g, (digit) => String(digit.charCodeAt(0) - 0x0660));
 }
 
+/** One spelling for what people type in several ways, so that a search finds it. */
+export function foldText(text: string): string {
+  return toLatinDigits(text)
+    .toLowerCase()
+    .replace(/[يى]/g, "ی")
+    .replaceAll("ك", "ک")
+    .replace(/[أإآ]/g, "ا")
+    .replaceAll("ة", "ه")
+    .replace(/[\u064b-\u0652\u0640\u200e\u200f]/g, "")
+    .replace(/[\s\u200c_.-]+/g, " ")
+    .trim();
+}
+
+const PLAYABLE = /^(video\/(mp4|webm|ogg)|audio\/(mpeg|mp4|ogg|aac|flac|wav|webm))$/;
+const OTHER_NAMES: Record<string, string> = {
+  "audio/mp3": "audio/mpeg",
+  "audio/m4a": "audio/mp4",
+  "audio/x-m4a": "audio/mp4",
+  "audio/x-flac": "audio/flac",
+  "audio/x-wav": "audio/wav",
+  "video/quicktime": "video/mp4",
+};
+const BY_EXTENSION: Record<string, string> = {
+  mp4: "video/mp4", m4v: "video/mp4", mov: "video/mp4", webm: "video/webm",
+  mp3: "audio/mpeg", m4a: "audio/mp4", ogg: "audio/ogg", oga: "audio/ogg", opus: "audio/ogg", aac: "audio/aac", flac: "audio/flac", wav: "audio/wav",
+};
+
+/** The type to play a file as in the browser, or null when browsers can't be expected to play it. */
+export function playableType(name: string, mime: string): string | null {
+  const type = mime === "application/octet-stream" ? BY_EXTENSION[name.split(".").at(-1)!.toLowerCase()] : (OTHER_NAMES[mime] ?? mime);
+  return type && PLAYABLE.test(type) ? type : null;
+}
+
 /** "3h", "90 دقیقه", "۲ روز و ۶ ساعت". A bare number means hours. Null when not understood. */
 export function parseDuration(input: string): number | null {
   const text = toLatinDigits(input).toLowerCase().replaceAll("ي", "ی").replace(/[\u200c\u200f\u200e]/g, "").trim();

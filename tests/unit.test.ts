@@ -1,8 +1,13 @@
 import { describe, expect, test } from "bun:test";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { loadConfig } from "../src/config.ts";
+import { Store } from "../src/db.ts";
 import { addRange, DownloadTracker, parseRange } from "../src/ranges.ts";
 import { contentDisposition } from "../src/server.ts";
-import { cleanFileName, formatDuration, formatSize, parseDuration } from "../src/text.ts";
+import { checkApiDirs } from "../src/storage.ts";
+import { cleanFileName, foldText, formatDuration, formatSize, parseDuration, playableType } from "../src/text.ts";
 
 test("parseRange", () => {
   expect(parseRange(null, 100)).toBeNull();
@@ -52,6 +57,19 @@ test("parseDuration", () => {
   for (const [text, secs] of cases) expect([text, parseDuration(text)]).toEqual([text, secs]);
 });
 
+test("foldText", () => {
+  expect(foldText("كتابِ_علي\u200cرضا.PDF ۱۲")).toBe("کتاب علی رضا pdf 12");
+});
+
+test("playableType", () => {
+  const cases: [string, string, string | null][] = [
+    ["a.mp4", "video/mp4", "video/mp4"], ["a.MP3", "application/octet-stream", "audio/mpeg"], ["a", "audio/x-m4a", "audio/mp4"],
+    ["a.mkv", "video/x-matroska", null], ["a.html", "application/octet-stream", null], ["a.mp4", "text/html", null],
+    ["a.svg", "image/svg+xml", null], ["constructor", "application/octet-stream", null],
+  ];
+  for (const [name, mime, type] of cases) expect([name, playableType(name, mime)]).toEqual([name, type]);
+});
+
 test("formatting", () => {
   expect(formatSize(2 * 1024 ** 3)).toBe("2 گیگابایت");
   expect(formatSize(1.5 * 1024 ** 2)).toBe("1.5 مگابایت");
@@ -86,4 +104,45 @@ test("loadConfig names every missing or wrong setting", () => {
   expect(() => loadConfig({ ...good, ADMIN_IDS: "@me" })).toThrow(/ADMIN_IDS/);
   expect(() => loadConfig({ ...good, DEFAULT_QUOTA_GB: "ten" })).toThrow(/DEFAULT_QUOTA_GB/);
   expect(() => loadConfig({ ...good, BOT_API_DIR_ON_HOST: "/x" })).toThrow(/BOT_API_DIR/);
+});
+
+// Root passes every permission check.
+test.skipIf(process.getuid?.() === 0)("checkApiDirs asks for write access on the media folders only", async () => {
+  const api = mkdtempSync(join(tmpdir(), "filinko-api-"));
+  const own = join(api, "1:token");
+  try {
+    await expect(checkApiDirs(api, "1:token")).rejects.toThrow();
+    for (const name of ["documents", "videos", "music", "voice", "video_notes", "animations"]) {
+      mkdirSync(join(own, name), { recursive: true });
+    }
+    expect(await checkApiDirs(api, "1:token")).toEqual({ closed: [], missing: [] }); // can create the rest itself
+
+    chmodSync(join(own, "videos"), 0o500);
+    chmodSync(own, 0o500);
+    chmodSync(api, 0o500);
+    expect(await checkApiDirs(api, "1:token")).toEqual({ closed: ["videos"], missing: ["photos"] });
+  } finally {
+    for (const dir of [api, own]) chmodSync(dir, 0o700);
+    chmodSync(join(own, "videos"), 0o700);
+    rmSync(api, { recursive: true, force: true });
+  }
+});
+
+test("a database from an older version is upgraded in place", () => {
+  const dir = mkdtempSync(join(tmpdir(), "filinko-db-"));
+  const path = join(dir, "bot.sqlite");
+  try {
+    const old = new Store(path);
+    old.setStatus(7, "allowed");
+    old.db.exec("ALTER TABLE users DROP COLUMN space_asked_at; ALTER TABLE files DROP COLUMN warn;");
+    old.db.close();
+    for (let i = 0; i < 2; i++) {
+      const store = new Store(path);
+      expect(store.user(7)).toMatchObject({ status: "allowed", space_asked_at: 0 });
+      expect(store.takeWarnings()).toEqual([]);
+      store.db.close();
+    }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
 });
