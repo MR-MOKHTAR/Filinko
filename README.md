@@ -69,7 +69,7 @@ done
 
 ```bash
 curl -fsSL https://bun.sh/install | bash
-git clone https://github.com/MR-MOKHTAR/Bot-d.git filinko
+git clone https://github.com/MR-MOKHTAR/Filinko.git filinko
 cd filinko
 bun install --production
 cp .env.example .env
