@@ -37,7 +37,7 @@ async function shutDown(): Promise<void> {
 }
 
 beforeEach(async () => {
-  dir = mkdtempSync(join(tmpdir(), "bot-d-"));
+  dir = mkdtempSync(join(tmpdir(), "filinko-"));
   api = new MockBotApi(join(dir, "api"), TOKEN);
   config = {
     ...loadConfig({

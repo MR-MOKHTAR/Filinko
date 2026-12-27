@@ -2,7 +2,7 @@
 module.exports = {
   apps: [
     {
-      name: "bot-d",
+      name: "filinko",
       script: "bun",
       args: "run src/index.ts",
       interpreter: "none",

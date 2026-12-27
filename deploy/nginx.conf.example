@@ -1,4 +1,4 @@
-# در /etc/nginx/sites-available/bot-d بگذارید و files.example.com را با ساب‌دامین خودتان عوض کنید.
+# در /etc/nginx/sites-available/filinko بگذارید و files.example.com را با ساب‌دامین خودتان عوض کنید.
 # بخش HTTPS را certbot خودش اضافه می‌کند:  sudo certbot --nginx -d files.example.com
 server {
     listen 80;

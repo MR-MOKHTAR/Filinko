@@ -1,8 +1,8 @@
-# Bot-d
+# Filinko
 
 <div dir="rtl">
 
-ربات تلگرام خصوصی برای ساخت لینک دانلود. کاربر مجاز فایل (تا ۲ گیگابایت) می‌فرستد، ربات آن را روی سرور نگه می‌دارد و لینک دانلود مستقیم روی ساب‌دامین خودتان می‌دهد. با [Telegraf](https://telegraf.js.org) و [Bun](https://bun.sh) نوشته شده و به **Bot API لوکال** نیاز دارد.
+Filinko ربات تلگرام خصوصی برای ساخت لینک دانلود است. کاربر مجاز فایل (تا ۲ گیگابایت) می‌فرستد، ربات آن را روی سرور نگه می‌دارد و لینک دانلود مستقیم روی ساب‌دامین خودتان می‌دهد. با [Telegraf](https://telegraf.js.org) و [Bun](https://bun.sh) نوشته شده و به **Bot API لوکال** نیاز دارد.
 
 ## امکانات
 
@@ -43,8 +43,8 @@ curl "https://api.telegram.org/bot<TOKEN>/logOut"
 
 ```bash
 curl -fsSL https://bun.sh/install | bash
-git clone https://github.com/MR-MOKHTAR/Bot-d.git
-cd Bot-d
+git clone https://github.com/MR-MOKHTAR/Bot-d.git filinko
+cd filinko
 bun install --production
 cp .env.example .env
 nano .env
@@ -72,9 +72,9 @@ bun run check
 </div>
 
 ```bash
-sudo cp deploy/nginx.conf.example /etc/nginx/sites-available/bot-d
-sudo nano /etc/nginx/sites-available/bot-d
-sudo ln -s /etc/nginx/sites-available/bot-d /etc/nginx/sites-enabled/
+sudo cp deploy/nginx.conf.example /etc/nginx/sites-available/filinko
+sudo nano /etc/nginx/sites-available/filinko
+sudo ln -s /etc/nginx/sites-available/filinko /etc/nginx/sites-enabled/
 sudo nginx -t && sudo systemctl reload nginx
 sudo certbot --nginx -d files.example.com
 ```
@@ -88,12 +88,12 @@ sudo certbot --nginx -d files.example.com
 ```bash
 pm2 start ecosystem.config.cjs
 pm2 save
-pm2 logs bot-d
+pm2 logs filinko
 ```
 
 <div dir="rtl">
 
-برای آپدیت: `git pull && bun install --production && pm2 restart bot-d`
+برای آپدیت: `git pull && bun install --production && pm2 restart filinko`
 
 لینک‌ها، زمان حذف و فایل‌های در حال دریافت بعد از ری‌استارت سر جایشان می‌مانند. برای بکاپ، پوشهٔ `data` را نگه دارید.
 

@@ -3,7 +3,7 @@
   "configVersion": 1,
   "workspaces": {
     "": {
-      "name": "bot-d",
+      "name": "filinko",
       "dependencies": {
         "telegraf": "4.16.3",
       },

@@ -51,7 +51,7 @@ export class MockBotApi {
     const ok = (result: unknown) => ({ ok: true, result });
     switch (method) {
       case "getMe":
-        return ok({ id: 1, is_bot: true, first_name: "D", username: "bot_d_test" });
+        return ok({ id: 1, is_bot: true, first_name: "Filinko", username: "test_bot" });
       case "getUpdates": {
         for (let i = 0; i < 40; i++) {
           while (this.updates[0]?.update_id < body.offset) this.updates.shift();
